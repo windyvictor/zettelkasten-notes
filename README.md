@@ -10,22 +10,25 @@ A note archive can grow for years without producing a single argument. Zettelkas
 
 ### What you get
 
-- Source-faithful fleeting, literature, permanent, or project-note drafts
-- Connections that state whether one card supports, contradicts, extends, or applies another
-- Human-review states for AI-generated candidates
-- Paragraphs, outlines, or article structures grown from existing cards
-- Read-only vault audits for broken links, duplicate titles, stale drafts, and review problems
+- Two-category (fleeting/temporary vs. permanent) or three-category drafts, starting from a 15-minute minimum viable loop (1 temporary note + 1 permanent card + 1 link). **The operational layer (KISME, five-block, Four-Dimension Nine-Link) is the default path**; the comprehension layer (original Luhmann/Ahrens lectures) is loaded only to explain the why, answer "how did the original work", or serve vaults already using it—its numeric quotas are not enforced
+- KISME five-role permanent cards (Concept, Insight, Scenario, Method with hub/sub-card split, Essence Quote) with role-specific body blocks and five-block anatomy (3 required + 2 on-demand; role-first titles, source-last references)
+- Four-Dimension Nine-Link connections whose 4th field specifies concrete future usage scenarios (writing, training, sharing, communication), plus legacy-link re-judgment rules and a 4-dimension topic-emergence dashboard
+- Pragmatic five-type reference citation rules, Flomo-to-Obsidian three-gate triage, and a zero-plugin Obsidian starter workflow
+- Clear AI-as-sparring-partner boundary (across chat AI, agent platforms, and skills) with human-review gates
+- Sustainable 15-min daily loop, 5-min scenario-driven daily reviews, 20-min weekly light maintenance (fix only 1 bottleneck), and a 3-step production pipeline (`KISME → Four-Dimension Nine-Link → Five-Block check`) with output traceability tables
+- Read-only vault audits for broken links, duplicate titles, stale drafts, legacy links, role distribution, link-dimension dashboard, and single-use tags
 
-**Workflow:** capture the source → restate one usable idea → find and explain real connections → keep uncertain material in draft → reuse notes in an output.
+**Workflow:** capture low-friction → judge role & restate with boundary → cite source cleanly → judge link & future use scenario → run 15-min daily / 20-min weekly cadence → read topic signals & assemble outputs with traceability.
 
 ## Use it for
 
-- Drafting fleeting, literature, permanent, or project notes
-- Reviewing whether a card is self-contained and source-faithful
-- Connecting cards and handling conflicts with older claims
-- Growing a paragraph, article, or paper from existing cards
-- Auditing a vault for broken links, duplicates, and draft states
-- Managing AI-generated note candidates with human-review gates
+- Drafting fleeting/temporary, literature, permanent (KISME + five-block structure), or project notes
+- Reviewing whether a card is single-role, self-contained with boundaries, and source-faithful
+- Connecting cards with Four-Dimension Nine-Link judgments and concrete future usage scenarios, re-judging legacy links, or resolving conflicts with older claims
+- Splitting Flomo capture vs. Obsidian synthesis, starting zero-plugin Obsidian cards, or setting 15-min daily / 20-min weekly maintenance rhythms
+- Reading topic signals from link clusters and assembling articles, talks, or papers via the 3-step pipeline + traceability table
+- Auditing a vault (read-only) for broken links, duplicates, legacy links, single-use tags, and draft states
+- Defining AI/agent/skill sparring-partner boundaries and managing AI-generated candidates with human-review gates
 
 Deep reading of a paper belongs to a paper-reading workflow; use this skill when the result needs to become a note.
 

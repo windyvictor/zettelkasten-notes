@@ -7,10 +7,11 @@
     broken_links       断链：[[目标]] 找不到对应卡片（按文件名、标题、id 匹配）
     near_duplicates    近似重名：标题规范化后相同或高度相似
     stale_drafts       超期草稿：status: draft 且超过 --stale-days 天未更新
-    missing_sources    有 YAML 头但 sources 为空
+    missing_sources    有 YAML 头但 sources 为空（人类极简属性头且正文有参考资料块除外）
     unreviewed_ai      author 为 ai/external 却不是 draft（未经人审就升级）
     superseded_issues  status: superseded 但缺 superseded_by，或指向不存在的卡
-另给出指标：卡片总数、各 status 数量、平均每卡连接数、孤岛比例、无 YAML 头卡数。
+    legacy_links       旧版链接（向上看/横向看/向下看，或六动词：支持/反驳/补充/延伸/应用/类比/矛盾）：按进阶 08 与第 03/16 讲视为待重判线索
+另给出指标：卡片总数、各 status 数量、KISME 角色分布、四维九链维度分布（选题仪表盘）、单次出现标签（每周维护参考）、平均每卡连接数、孤岛比例、无 YAML 头卡数。
 
 用法：
     python3 lint_vault.py <卡片目录> [选项]
@@ -40,7 +41,19 @@ import sys
 
 WIKILINK = re.compile(r"\[\[([^\]|#]+)(?:#[^\]|]*)?(?:\|[^\]]*)?\]\]")
 MDLINK = re.compile(r"\]\(([^)\s]+\.md)\)")
-PREFIX = re.compile(r"^(文献|闪念|结构|索引|项目|概念卡|观点卡|方法卡|行动卡|案例卡|金句卡)\s*[｜|:：]\s*")
+PREFIX = re.compile(r"^(文献|闪念|结构|索引|项目|概念卡|观点卡|方法卡|行动卡|案例卡|金句卡|人物卡|结构卡|索引卡)\s*[｜|:：]\s*")
+ROLE_PREFIX = re.compile(r"^(概念卡|观点卡|案例卡|方法卡|金句卡|人物卡|行动卡|结构卡|索引卡)\s*[｜|:：]")
+LEGACY_LINK_RE = re.compile(r"向上看|横向看|向下看")
+# 六动词旧关系词（第 03/14 讲淘汰）；仅在含链接且本行无九链词/「修正」时计入，避免误伤正文
+LEGACY_VERB_RE = re.compile(r"支持|反驳|补充|延伸|应用|类比|矛盾")
+DIM_PATTERNS = [
+    ("逻辑", re.compile(r"(?:^|[\s\-*•【\[：:])(证据|反例|前提|因果)(?:[\s\*：:+\-—])")),
+    ("层级", re.compile(r"(?:^|[\s\-*•【\[：:])(上位|下位|同层)(?:[\s\*：:+\-—])")),
+    ("结构", re.compile(r"(?:^|[\s\-*•【\[：:])(映射)(?:[\s\*：:+\-—])")),
+    ("主题", re.compile(r"(?:^|[\s\-*•【\[：:])(同主题)(?:[\s\*：:+\-—])")),
+]
+INLINE_TAG_RE = re.compile(r"(?<!\S)#([^\s#\[\](),，。；;]+)")
+REF_HEAD_RE = re.compile(r"^(?:#{1,6}\s*|\*{2}\s*)?(?:参考资料|来源)(?:\s*\*{2})?\s*([:：]\s*(.+))?$")
 
 
 def parse_frontmatter(text):
@@ -65,6 +78,35 @@ def empty(v):
     return v is None or v.strip() in ("", "[]", "''", '""', "~", "null")
 
 
+def has_body_sources(body):
+    lines = body.split("\n")
+    for idx, raw in enumerate(lines):
+        m = REF_HEAD_RE.match(raw.strip())
+        if not m:
+            continue
+        if m.group(2) and m.group(2).strip():
+            return True
+        for nxt in lines[idx + 1:]:
+            ns = nxt.strip()
+            if not ns:
+                continue
+            if ns == "---" or ns.startswith("#"):
+                break
+            return True
+    return False
+
+
+def detect_role(title, stem, fm):
+    for s in (title, stem):
+        m = ROLE_PREFIX.match(s.strip())
+        if m:
+            return m.group(1)
+    if fm and not empty(fm.get("kind")):
+        k = fm["kind"].strip().strip("\"'")
+        return k if k.endswith("卡") else f"{k}卡"
+    return None
+
+
 def norm(s):
     s = PREFIX.sub("", s.strip())
     s = s.lower()
@@ -81,6 +123,25 @@ def parse_date(s):
         return dt.date(int(m.group(1)), int(m.group(2)), int(m.group(3)))
     except ValueError:
         return None
+
+
+def extract_tags(fm, body):
+    tags = set()
+    if fm and not empty(fm.get("tags")):
+        raw = fm["tags"].strip()
+        raw = re.sub(r"^\[|\]$", "", raw)
+        for tok in re.split(r"[\s,，]+", raw):
+            t = tok.strip(" -\"'#")
+            if t:
+                tags.add(t)
+    for line in body.split("\n"):
+        if line.lstrip().startswith("# ") or line.lstrip().startswith("##"):
+            continue
+        for m in INLINE_TAG_RE.findall(line):
+            t = m.strip()
+            if t and not t.isdigit():
+                tags.add(t)
+    return tags
 
 
 def load(root, excludes):
@@ -108,9 +169,27 @@ def load(root, excludes):
             stem = os.path.splitext(fn)[0]
             links = [m.strip() for m in WIKILINK.findall(text)]
             links += [os.path.splitext(os.path.basename(m))[0] for m in MDLINK.findall(text)]
+            legacy = []
+            dim_hits = {"逻辑": 0, "层级": 0, "结构": 0, "主题": 0}
+            for ln_no, line in enumerate(body.split("\n"), 1):
+                if WIKILINK.search(line) or MDLINK.search(line):
+                    has_dim = any(pat.search(line) for _, pat in DIM_PATTERNS)
+                    if LEGACY_LINK_RE.search(line) or (
+                        LEGACY_VERB_RE.search(line) and not has_dim and "修正" not in line
+                    ):
+                        legacy.append({"card": rel, "line": ln_no, "text": line.strip()[:60]})
+                    for dim, pat in DIM_PATTERNS:
+                        if pat.search(line):
+                            dim_hits[dim] += 1
+                            break
             cards.append({
                 "path": rel, "stem": stem, "title": title or stem, "fm": fm,
                 "links": links, "mtime": dt.date.fromtimestamp(os.path.getmtime(full)),
+                "body_has_src": has_body_sources(body),
+                "role": detect_role(title or "", stem, fm),
+                "legacy_links": legacy,
+                "dim_hits": dim_hits,
+                "tags": extract_tags(fm, body),
             })
     return cards
 
@@ -165,24 +244,43 @@ def lint(root, stale_days=30, excludes=(), similarity=0.9, today=None):
                     dups.append({"titles": [ca["title"], cb["title"]],
                                  "cards": [ca["path"], cb["path"]], "similarity": round(r, 2)})
 
-    stale, missing_src, unreviewed_ai, superseded = [], [], [], []
+    stale, missing_src, unreviewed_ai, superseded, legacy_links = [], [], [], [], []
     status_count = {}
+    role_count = {}
+    dim_totals = {"逻辑": 0, "层级": 0, "结构": 0, "主题": 0}
+    tag_card_count = {}
     no_fm = 0
     for c in cards:
+        if c["role"]:
+            role_count[c["role"]] = role_count.get(c["role"], 0) + 1
+        for dim, cnt in c["dim_hits"].items():
+            dim_totals[dim] += cnt
+        for t in c["tags"]:
+            tag_card_count[t] = tag_card_count.get(t, 0) + 1
+        legacy_links.extend(c["legacy_links"])
         fm = c["fm"]
         if fm is None:
             no_fm += 1
             status_count["(无 YAML 头)"] = status_count.get("(无 YAML 头)", 0) + 1
             continue
+        minimal_obs = (
+            "status" not in fm and "author" not in fm and "sources" not in fm
+            and ("tags" in fm or "date" in fm)
+        )
+        if minimal_obs:
+            status_count["(极简属性头)"] = status_count.get("(极简属性头)", 0) + 1
+            continue
         st = fm.get("status", "").lower() or "(缺 status)"
         status_count[st] = status_count.get(st, 0) + 1
         author = fm.get("author", "").lower()
         if empty(fm.get("sources")):
-            missing_src.append(c["path"])
+            if author in ("ai", "external") or "sources" in fm or not c["body_has_src"]:
+                missing_src.append(c["path"])
         if author in ("ai", "external") and st != "draft":
             unreviewed_ai.append({"card": c["path"], "author": author, "status": st})
         if st == "draft":
-            d = parse_date(fm.get("updated")) or parse_date(fm.get("imported")) or parse_date(fm.get("created")) or c["mtime"]
+            d = (parse_date(fm.get("updated")) or parse_date(fm.get("imported"))
+                 or parse_date(fm.get("created")) or parse_date(fm.get("date")) or c["mtime"])
             age = (today - d).days
             if age > stale_days:
                 stale.append({"card": c["path"], "days": age})
@@ -197,9 +295,13 @@ def lint(root, stale_days=30, excludes=(), similarity=0.9, today=None):
 
     n = len(cards)
     edges = sum(len(o) for o in outbound)
+    single_use_tags = sorted(t for t, cnt in tag_card_count.items() if cnt == 1)
     metrics = {
         "cards": n,
         "status": status_count,
+        "role_distribution": role_count,
+        "link_dimensions": {k: v for k, v in dim_totals.items() if v > 0},
+        "single_use_tags": single_use_tags,
         "no_frontmatter": no_fm,
         "avg_links_per_card": round(2 * edges / n, 2) if n else 0,
         "orphan_ratio": round(len(orphans) / n, 3) if n else 0,
@@ -208,6 +310,7 @@ def lint(root, stale_days=30, excludes=(), similarity=0.9, today=None):
         "orphans": orphans, "broken_links": broken, "near_duplicates": dups,
         "stale_drafts": stale, "missing_sources": missing_src,
         "unreviewed_ai": unreviewed_ai, "superseded_issues": superseded,
+        "legacy_links": legacy_links,
     }
     return {"root": os.path.abspath(root), "date": today.isoformat(),
             "metrics": metrics, "findings": findings,
@@ -223,6 +326,7 @@ LABELS = {
     "missing_sources": "缺 sources",
     "unreviewed_ai": "AI/外部卡未经人审就升级",
     "superseded_issues": "更替缺指向",
+    "legacy_links": "旧版链接（待重判：上/横/下或六动词）",
 }
 
 
@@ -237,6 +341,8 @@ def fmt(item):
         return f"{item['card']}（{item['days']} 天）"
     if "author" in item:
         return f"{item['card']}（author: {item['author']}, status: {item['status']}）"
+    if "text" in item:
+        return f"{item['card']}（正文第 {item['line']} 行）：{item['text']}"
     return f"{item['card']}：{item['problem']}"
 
 
@@ -245,6 +351,14 @@ def report(res):
     print(f"卡片库体检 {res['date']}｜{res['root']}")
     print(f"卡片 {m['cards']}｜平均每卡连接 {m['avg_links_per_card']}｜孤岛比例 {m['orphan_ratio']:.1%}｜无 YAML 头 {m['no_frontmatter']}")
     print("状态分布：" + "，".join(f"{k} {v}" for k, v in sorted(m["status"].items())))
+    if m.get("role_distribution"):
+        print("角色分布：" + "，".join(f"{k} {v}" for k, v in sorted(m["role_distribution"].items())))
+    if m.get("link_dimensions"):
+        print("链接维度（仪表盘）：" + "，".join(f"{k} {v}" for k, v in m["link_dimensions"].items()))
+    if m.get("single_use_tags"):
+        shown = "、".join(m["single_use_tags"][:12])
+        extra = f" 等 {len(m['single_use_tags'])} 个" if len(m["single_use_tags"]) > 12 else ""
+        print(f"单次标签（每周维护参考）：{shown}{extra}")
     for key, label in LABELS.items():
         items = res["findings"][key]
         print(f"\n[{label}] {len(items)}")
