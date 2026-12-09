@@ -75,9 +75,11 @@ TITLE_BAD = {
     "zh": re.compile(r"^#+\s*(关于.*的笔记|.*读书笔记|.*感想|笔记：.*|.*摘录|.*摘抄|读书笔记.*|.*总结)\s*$"),
     "en": re.compile(r"^#+\s*(notes? on .*|.*\bnotes|.*\bsummary|summary of .*|thoughts on .*|reading notes.*|highlights.*)\s*$", re.I),
 }
+MULTI_ROLE_RE = re.compile(r"(概念|观点|案例|方法|金句)\s*[+＋/／与和]\s*(概念|观点|案例|方法|金句)卡?")
+SOURCE_IN_TITLE_RE = re.compile(r"第\s*\d+\s*页|[（(][^）)]*《[^》]+》[^）)]*[）)]")
 TITLE_ADVICE = {
-    "zh": "标题应直接写主张，如「反馈的频率比反馈的质量更重要」",
-    "en": "Make the title a claim, e.g. 'Feedback frequency matters more than feedback quality'",
+    "zh": "标题按角色写：角色词前置、来源后置（观点卡直接写主张，其他角色如「概念卡：…」「案例卡：…」）",
+    "en": "Make the title a claim (or include its KISME role), e.g. 'Feedback frequency matters more than feedback quality'",
 }
 
 # 连接：[[双链]]、指向 .md 的相对链接、卢曼式编号（数字/数字+字母，如 21/3d5a；
@@ -90,11 +92,21 @@ LINK_RE = re.compile(
     r"|参见\s*\S+"
     r"|\bsee also\b\s*\S+", re.I)
 RELATION_RE = {
-    # 四维九链判断词（进阶 03，现行）+ 旧版关系词（保留兼容旧卡）
-    "zh": re.compile(r"证据|反例|前提|因果|上位|下位|同层|映射|同主题|支持|反驳|补充|延伸|矛盾|修正"),
-    "en": re.compile(r"\b(supports?|contradicts?|refutes?|extends?|complements?|qualifies|revises?|supersedes?)\b", re.I),
+    # 四维九链判断词（第 15 讲，现行）+ 更替协议「修正」（不在九链之内）
+    "zh": re.compile(r"证据|反例|前提|因果|上位|下位|同层|映射|同主题|修正"),
+    "en": re.compile(r"\b(evidence|counter-?examples?|prerequisites?|caus(?:al|es?|ation)|superordinate|subordinate|parallel|analogy|same[- ]topic|qualifies|revises?|supersedes?)\b", re.I),
 }
 RELATION_ANY = re.compile(RELATION_RE["zh"].pattern + "|" + RELATION_RE["en"].pattern, re.I)
+# 旧版六动词关系词（第 03/14 讲已淘汰：支持与应用、延伸与类比边界重叠）及更早的「补充/矛盾」
+LEGACY_VERB_RE = {
+    "zh": re.compile(r"支持|反驳|补充|延伸|应用|类比|矛盾"),
+    "en": re.compile(r"\b(supports?|contradicts?|refutes?|extends?|complements?|analogous)\b", re.I),
+}
+LEGACY_VERB_ANY = re.compile(LEGACY_VERB_RE["zh"].pattern + "|" + LEGACY_VERB_RE["en"].pattern, re.I)
+LEGACY_LINK_RE = re.compile(r"向上看|横向看|向下看")
+LINK_NECESSITY_RE = re.compile(r"不先.{0,12}悬空|不连会|不先交代.{0,12}悬空")
+LINK_SCENE_RE = re.compile(r"写|讲|培训|分享|沟通|回答|铺底|论据|例证|对照|引语|手册|收尾|调用|场景|下钻|归拢|检索|开篇|佐证")
+REF_HEAD_RE = re.compile(r"^(?:#{1,6}\s*|\*{2}\s*)?(?:参考资料|来源)(?:\s*\*{2})?\s*([:：]\s*(.+))?$")
 
 LIMITS = {"zh": (40, 500, "字"), "en": (15, 250, "words")}
 
@@ -122,6 +134,25 @@ def empty_value(v):
     return v is None or v.strip() in ("", "[]", "''", '""', "~", "null")
 
 
+def has_body_sources(body_lines):
+    """检查正文是否存在非空的「参考资料」或「来源」块（进阶 05–07 五块结构）。"""
+    for idx, raw in enumerate(body_lines):
+        s = raw.strip()
+        m = REF_HEAD_RE.match(s)
+        if not m:
+            continue
+        if m.group(2) and m.group(2).strip():
+            return True
+        for nxt in body_lines[idx + 1:]:
+            ns = nxt.strip()
+            if not ns:
+                continue
+            if ns == "---" or ns.startswith("#"):
+                break
+            return True
+    return False
+
+
 def detect_lang(text):
     cjk = len(re.findall(r"[\u4e00-\u9fff]", text))
     latin = len(re.findall(r"[A-Za-z]", text))
@@ -144,28 +175,43 @@ def check_text(text, name="<stdin>", lang="auto"):
         issues.append({"line": line_no, "level": level, "rule": label,
                        "fragment": frag, "advice": advice})
 
+    body_has_src = has_body_sources(body_lines)
+
     # YAML 头
     if fm is None:
         add(0, "INFO", "无 YAML 头", "",
-            "数字卡片建议加 status/author/sources（纸笔或无元数据的库可忽略）")
+            "数字卡片建议加 tags/date（最小集）或 status/author/sources（AI/治理库）；纸笔或无元数据库可忽略")
     else:
-        status = fm.get("status", "").strip().lower()
-        author = fm.get("author", "").strip().lower()
-        if not status:
-            add(1, "WARN", "缺少 status", "", "填 draft / reviewed / evergreen / superseded")
-        elif status not in STATUSES:
-            add(1, "WARN", "status 取值不规范", status, "只用 draft / reviewed / evergreen / superseded")
-        if author and author not in AUTHORS:
-            add(1, "WARN", "author 取值不规范", author, "只用 human / ai / mixed / external")
-        if not author:
-            add(1, "WARN", "缺少 author", "", "填 human / ai / mixed / external，区分谁写的")
-        if empty_value(fm.get("sources")):
-            add(1, "WARN", "缺少 sources", "", "写明来源（文献卡、原件路径或 URL；原创写「原创 YYYY-MM-DD」）")
-        if author in ("ai", "external") and status and status != "draft":
-            add(1, "ERROR", "AI/外部卡未经人审就升级", f"author: {author}, status: {status}",
-                "AI 或外部导入的卡只能是 draft；人改写确认后改 author: mixed 再升级")
-        if status == "superseded" and empty_value(fm.get("superseded_by")):
-            add(1, "WARN", "被更替却未指向新卡", "", "填 superseded_by：指向推翻它的修正卡")
+        minimal_obs = (
+            "status" not in fm and "author" not in fm and "sources" not in fm
+            and ("tags" in fm or "date" in fm)
+        )
+        if minimal_obs:
+            add(1, "INFO", "极简属性头（tags/date）", "",
+                "人类手写最轻集有效（进阶 06–07）；AI 参与或治理型库建议补充 status/author/sources")
+            if not body_has_src:
+                add(0, "INFO", "未见参考资料或来源", "",
+                    "纯原创可不标；非原创按进阶 05 五类来源写到够用，说不清标「来源待补」")
+        else:
+            status = fm.get("status", "").strip().lower()
+            author = fm.get("author", "").strip().lower()
+            if not status:
+                add(1, "WARN", "缺少 status", "", "填 draft / reviewed / evergreen / superseded")
+            elif status not in STATUSES:
+                add(1, "WARN", "status 取值不规范", status, "只用 draft / reviewed / evergreen / superseded")
+            if author and author not in AUTHORS:
+                add(1, "WARN", "author 取值不规范", author, "只用 human / ai / mixed / external")
+            if not author:
+                add(1, "WARN", "缺少 author", "", "填 human / ai / mixed / external，区分谁写的")
+            if empty_value(fm.get("sources")):
+                if author in ("ai", "external") or "sources" in fm or not body_has_src:
+                    add(1, "WARN", "缺少 sources", "",
+                        "写明来源（文献卡、原件路径、URL 或五类参考资料；原创写「原创 YYYY-MM-DD」）")
+            if author in ("ai", "external") and status and status != "draft":
+                add(1, "ERROR", "AI/外部卡未经人审就升级", f"author: {author}, status: {status}",
+                    "AI 或外部导入的卡只能是 draft；人改写确认后改 author: mixed 再升级")
+            if status == "superseded" and empty_value(fm.get("superseded_by")):
+                add(1, "WARN", "被更替却未指向新卡", "", "填 superseded_by：指向推翻它的修正卡")
 
     # 标题
     title_found = False
@@ -174,9 +220,15 @@ def check_text(text, name="<stdin>", lang="auto"):
             title_found = True
             if TITLE_BAD[lang].search(line):
                 add(i, "WARN", "标题未陈述主张", line.lstrip("#").strip(), TITLE_ADVICE[lang])
+            if MULTI_ROLE_RE.search(line):
+                add(i, "WARN", "标题含多个角色", line.lstrip("#").strip(),
+                    "KISME 要求一卡一角色；拆成两张卡，不写「概念+观点卡」")
+            if SOURCE_IN_TITLE_RE.search(line):
+                add(i, "WARN", "标题混入来源信息", line.lstrip("#").strip(),
+                    "按第 11 讲角色词前置、来源后置，把作者、书名或页码移入参考资料块")
             break
     if not title_found:
-        add(start + 1, "WARN", "缺少标题", "", "卡片应有标题，且标题直接陈述主张")
+        add(start + 1, "WARN", "缺少标题", "", "卡片应有标题（Obsidian 中可用文件名作标题，否则加 # 标题行）")
 
     # 逐行规则
     for i, line in enumerate(body_lines, start + 1):
@@ -203,8 +255,26 @@ def check_text(text, name="<stdin>", lang="auto"):
         add(0, "INFO", "无连接", "0", "查找真实相关旧卡；新库或暂无匹配时可保留无连接草稿，不编造链接"
             if lang == "zh" else "Look for related existing cards; an unlinked draft is valid when none fit. Do not invent links.")
     elif not RELATION_ANY.search(body_text):
-        add(0, "INFO", "关系未标注", f"{n_links} 条连接", "连接应写九链判断词（证据/反例/前提/因果/上位/下位/同层/映射/同主题）+ 关系说明 + 添加理由"
-            if lang == "zh" else "Label each link: supports / contradicts / extends / qualifies / revises")
+        add(0, "INFO", "关系未标注", f"{n_links} 条连接", "连接应写全四段：九链判断词 + [[相关卡片]] + 关系说明 + 未来怎么用（具体使用场景）；写不出就不加"
+            if lang == "zh" else "Label each link with one of the nine judgment words (evidence / counterexample / prerequisite / causal / superordinate / subordinate / parallel / analogy / same-topic), a relation note, and a concrete future-use scene")
+    if n_links > 0 and LEGACY_LINK_RE.search(body_text):
+        add(0, "INFO", "旧版分类链接（待重判）", "向上看/横向看/向下看",
+            "按第 16 讲，旧版分类链接默认视为未判定；遇到时按四维九链重判即重建，判不出则删除")
+    if n_links > 0:
+        for i, line in enumerate(body_lines, start + 1):
+            if not LINK_RE.search(line):
+                continue
+            if LEGACY_VERB_ANY.search(line) and not RELATION_ANY.search(line):
+                add(i, "INFO", "旧版关系词（待重判）", line.strip()[:48],
+                    "支持/反驳/补充/延伸/应用/类比是第 03 讲淘汰的六动词版；遇到时按四维九链九问重判即重建，判不出则删除（更替协议用「修正」）"
+                    if lang == "zh" else
+                    "Supports/extends/complements are the retired six-verb set; re-judge with the nine link words and rewrite, or remove the link")
+            if LINK_NECESSITY_RE.search(line) and not LINK_SCENE_RE.search(line):
+                add(i, "INFO", "链接理由偏向必要性", line.strip()[:48],
+                    "按第 14 讲口径，第四段建议写明未来具体使用场景（写作/培训/沟通/分享等）和用途，而不只写「不连会悬空」")
+    if "来源待补" in text:
+        add(0, "INFO", "来源待补", "来源待补",
+            "后续回顾时按五类来源补齐，不硬编")
 
     order = {"ERROR": 0, "WARN": 1, "INFO": 2}
     issues.sort(key=lambda x: (order[x["level"]], x["line"]))
@@ -247,7 +317,8 @@ updated: 2026-11-01
 
 很多人讨论反馈时，关注的是反馈是否准确、是否有建设性。但在技能习得中，更关键的因素是反馈的频率。如果反馈太慢——比如 2024/12 交的作业一个月后才收到批改——你在等待期间会反复重复错误的动作，错误会固化成习惯。即时反馈让「尝试—调整」的循环周期尽可能短，让错误在成为习惯之前就被纠正。
 
-支持：[[即时反馈缩短纠错周期]]；反驳：[[过度反馈抑制自主探索]]
+- **前提**：[[即时反馈缩短纠错周期]]——本卡机制建立在纠错周期缩短上；写技能习得主题时先用它铺底，再引出频率判断
+- **反例**：[[过度反馈抑制自主探索]]——为本卡划出适用边界；讨论反馈频率时作对照段素材，避免绝对化
 """),
     ("坏例（英文，应报 ERROR/WARN）", """# Notes on feedback
 
@@ -262,7 +333,8 @@ sources: ["Ericsson 2016, p.78"]
 
 When feedback arrives weeks after an attempt, the learner keeps repeating the faulty movement in the meantime, and the error hardens into habit. Fast feedback shortens the try-adjust loop so mistakes are corrected before they become automatic, which is why frequent rough feedback often beats rare polished feedback.
 
-Supports: [[Immediate feedback shortens error correction]]; contradicts: [[Too much feedback suppresses exploration]]
+- Prerequisite: [[Immediate feedback shortens error correction]] — the mechanism this card builds on; lay it out first when writing about skill acquisition.
+- Counterexample: [[Too much feedback suppresses exploration]] — bounds the claim; use as a contrast paragraph to avoid absolutizing.
 """),
     ("AI 草稿却标 reviewed（应报 ERROR）", """---
 status: reviewed

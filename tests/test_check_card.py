@@ -1,11 +1,15 @@
-"""验证无连接草稿可保留，并继续检查来源和人审状态。"""
+"""验证无连接草稿、五块结构与极简属性头、角色与旧版链接检查、以及库级只读体检。"""
 
+import datetime as dt
 from pathlib import Path
 import runpy
+import tempfile
 import unittest
 
 
-CHECK = runpy.run_path(str(Path(__file__).resolve().parents[1] / "scripts" / "check_card.py"))["check_text"]
+SCRIPTS_DIR = Path(__file__).resolve().parents[1] / "scripts"
+CHECK = runpy.run_path(str(SCRIPTS_DIR / "check_card.py"))["check_text"]
+LINT = runpy.run_path(str(SCRIPTS_DIR / "lint_vault.py"))["lint"]
 CARD = '''---
 status: draft
 author: ai
@@ -68,6 +72,122 @@ class CardTests(unittest.TestCase):
     def test_unlabeled_link_is_hinted(self):
         result = CHECK(CARD + "\n相关卡片：[[间隔复习的定义]]")
         self.assertTrue(any(i["rule"] == "关系未标注" and i["level"] == "INFO" for i in result["issues"]))
+
+    def test_multi_role_title_is_warned(self):
+        card = CARD.replace("# 延迟反馈可能增加纠错成本", "# 概念+观点卡：延迟反馈")
+        result = CHECK(card)
+        self.assertTrue(any(i["rule"] == "标题含多个角色" and i["level"] == "WARN" for i in result["issues"]))
+
+    def test_obsidian_minimal_five_block_card_has_no_warnings(self):
+        obs_card = """---
+tags:
+  - 时间管理/番茄工作法
+date: 2026-11-15
+---
+# 概念卡：番茄工作法
+
+番茄工作法将工作时间划分为 25 分钟的专注时段，每段之后休息 5 分钟，四段后长休息一次，通过固定节奏降低开始任务的心理阻力并维持注意力。
+
+---
+
+**相关笔记**
+
+- **前提**：[[案例卡：教孩子使用番茄工作法]]——教学步骤建立在对概念的理解之上；不先交代概念则案例悬空。
+
+---
+
+**参考资料**
+
+1. 弗朗西斯科·西里洛《番茄工作法图解》，关于 25 分钟专注与休息节奏的章节。
+"""
+        result = CHECK(obs_card)
+        self.assertEqual((result["errors"], result["warnings"], result["links"]), (0, 0, 1))
+        self.assertTrue(any(i["rule"] == "极简属性头（tags/date）" and i["level"] == "INFO" for i in result["issues"]))
+        self.assertFalse(any(i["rule"] == "未见参考资料或来源" for i in result["issues"]))
+
+    def test_six_verb_relation_words_are_hinted_as_legacy(self):
+        card = CARD + "\n支持：[[即时反馈缩短纠错周期]]\n"
+        result = CHECK(card)
+        self.assertEqual(result["links"], 1)
+        self.assertTrue(any(i["rule"] == "旧版关系词（待重判）" and i["level"] == "INFO" for i in result["issues"]))
+        self.assertTrue(any(i["rule"] == "关系未标注" for i in result["issues"]))
+
+    def test_nine_word_four_segment_link_stays_clean(self):
+        card = CARD + "\n- **前提**：[[即时反馈缩短纠错周期]]——机制建立在纠错周期缩短上；写技能习得主题时先用它铺底。\n"
+        result = CHECK(card)
+        self.assertEqual(result["links"], 1)
+        self.assertFalse(any(i["rule"] in ("旧版关系词（待重判）", "关系未标注", "链接理由偏向必要性") for i in result["issues"]))
+
+    def test_correction_protocol_word_is_not_legacy(self):
+        card = CARD + "\n- **修正**：[[反馈越快越好]]——新证据限定了旧主张的适用范围；回顾旧主题时沿此链读最新口径。\n"
+        result = CHECK(card)
+        self.assertEqual(result["links"], 1)
+        self.assertFalse(any(i["rule"] in ("旧版关系词（待重判）", "关系未标注") for i in result["issues"]))
+
+    def test_pending_source_and_legacy_link_are_hinted(self):
+        card = CARD + "\n横向看：[[概念卡：生成效应]]\n\n参考资料：来源待补\n"
+        result = CHECK(card)
+        self.assertTrue(any(i["rule"] == "旧版分类链接（待重判）" and i["level"] == "INFO" for i in result["issues"]))
+        self.assertTrue(any(i["rule"] == "来源待补" and i["level"] == "INFO" for i in result["issues"]))
+
+    def test_source_in_title_is_warned(self):
+        card = CARD.replace("# 延迟反馈可能增加纠错成本", "# （阿伦斯《卡片笔记写作法》第45页）延迟反馈成本更高")
+        result = CHECK(card)
+        self.assertTrue(any(i["rule"] == "标题混入来源信息" and i["level"] == "WARN" for i in result["issues"]))
+
+    def test_necessity_only_link_reason_is_hinted_while_usage_scene_is_clean(self):
+        necessity_card = CARD + "\n- **前提**：[[概念卡：反馈循环]]——不先懂它，本卡悬空。\n"
+        res_nec = CHECK(necessity_card)
+        self.assertTrue(any(i["rule"] == "链接理由偏向必要性" and i["level"] == "INFO" for i in res_nec["issues"]))
+
+        scene_card = CARD + "\n- **前提**：[[概念卡：反馈循环]]——机制建立在反馈闭环上；给新人培训讲沟通时先用它铺底。\n"
+        res_scene = CHECK(scene_card)
+        self.assertFalse(any(i["rule"] == "链接理由偏向必要性" for i in res_scene["issues"]))
+
+
+class VaultLintTests(unittest.TestCase):
+    def test_lint_detects_roles_minimal_frontmatter_date_and_legacy_links(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            p = Path(tmp)
+            (p / "概念卡：生成效应.md").write_text(
+                "---\ntags:\n  - 认知心理学/记忆\ndate: 2026-11-01\n---\n"
+                "# 概念卡：生成效应\n\n自己生成的信息比被动阅读记得更牢。\n\n---\n\n**参考资料**\n\n1. Slamecka & Graf (1978)。\n",
+                encoding="utf-8",
+            )
+            (p / "概念卡：费曼学习法.md").write_text(
+                "---\nstatus: draft\nauthor: human\ndate: 2026-10-01\nsources: [\"原创整理\"]\n---\n"
+                "# 概念卡：费曼学习法\n\n通过用简单语言向他人讲清楚来检验理解。\n\n横向看：[[概念卡：生成效应]]\n",
+                encoding="utf-8",
+            )
+            res = LINT(tmp, stale_days=30, today=dt.date(2026, 11, 15))
+            self.assertEqual(res["metrics"]["cards"], 2)
+            self.assertEqual(res["metrics"]["role_distribution"].get("概念卡"), 2)
+            self.assertEqual(res["metrics"]["status"].get("(极简属性头)"), 1)
+            self.assertEqual(len(res["findings"]["missing_sources"]), 0)
+            self.assertEqual(len(res["findings"]["stale_drafts"]), 1)
+            self.assertEqual(len(res["findings"]["legacy_links"]), 1)
+            self.assertEqual(res["findings"]["legacy_links"][0]["card"], "概念卡：费曼学习法.md")
+
+    def test_lint_reports_link_dimensions_dashboard_and_single_use_tags(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            p = Path(tmp)
+            (p / "概念卡：生成效应.md").write_text(
+                "---\ntags:\n  - 认知心理学\n  - 仅用一次标签\ndate: 2026-11-01\n---\n"
+                "# 概念卡：生成效应\n\n自己生成的信息记得更牢。\n\n---\n\n**参考资料**\n\n1. Slamecka & Graf (1978)。\n",
+                encoding="utf-8",
+            )
+            (p / "方法卡：费曼学习法.md").write_text(
+                "---\ntags:\n  - 认知心理学\ndate: 2026-11-02\n---\n"
+                "# 方法卡：费曼学习法\n\n用自己的话讲给外行听。\n\n---\n\n**相关卡片**\n\n"
+                "- **前提**：[[概念卡：生成效应]]——主动重构机制；培训时先用它铺底。\n"
+                "- **下位**：[[方法卡：费曼四步流程]]——操作细化；答疑时下钻步骤。\n\n---\n\n**参考资料**\n\n1. 原创。\n",
+                encoding="utf-8",
+            )
+            res = LINT(tmp, stale_days=30, today=dt.date(2026, 11, 15))
+            self.assertEqual(res["metrics"]["link_dimensions"].get("逻辑"), 1)
+            self.assertEqual(res["metrics"]["link_dimensions"].get("层级"), 1)
+            self.assertIn("仅用一次标签", res["metrics"]["single_use_tags"])
+            self.assertNotIn("认知心理学", res["metrics"]["single_use_tags"])
 
 
 if __name__ == "__main__":
