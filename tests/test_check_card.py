@@ -144,6 +144,26 @@ date: 2026-11-15
         res_scene = CHECK(scene_card)
         self.assertFalse(any(i["rule"] == "链接理由偏向必要性" for i in res_scene["issues"]))
 
+    def test_trust_and_dual_date_and_valid_until_hints(self):
+        bad_trust = CARD.replace("status: draft", "status: draft\ntrust: L9")
+        res_bad = CHECK(bad_trust)
+        self.assertTrue(any(i["rule"] == "trust 取值不规范" and i["level"] == "WARN" for i in res_bad["issues"]))
+
+        l4_card = CARD.replace("status: draft", "status: draft\ntrust: L4\nexternal_untrusted: true\nvalid_until: 2020-01-01")
+        res_l4 = CHECK(l4_card)
+        rules = {i["rule"] for i in res_l4["issues"]}
+        self.assertIn("低信任信源（L4）", rules)
+        self.assertIn("外部剪藏建议标双日期", rules)
+        self.assertIn("卡片已过 valid_until", rules)
+        self.assertEqual(res_l4["errors"], 0)
+
+        clean_l1 = CARD.replace("status: draft", "status: draft\ntrust: L1\nexternal_untrusted: true\npublished_at: 2026-12-01\ncaptured_at: 2026-12-22\nvalid_until: 2099-01-01")
+        res_clean = CHECK(clean_l1)
+        rules_clean = {i["rule"] for i in res_clean["issues"]}
+        self.assertNotIn("外部剪藏建议标双日期", rules_clean)
+        self.assertNotIn("卡片已过 valid_until", rules_clean)
+        self.assertEqual((res_clean["errors"], res_clean["warnings"]), (0, 0))
+
 
 class VaultLintTests(unittest.TestCase):
     def test_lint_detects_roles_minimal_frontmatter_date_and_legacy_links(self):
@@ -188,6 +208,24 @@ class VaultLintTests(unittest.TestCase):
             self.assertEqual(res["metrics"]["link_dimensions"].get("层级"), 1)
             self.assertIn("仅用一次标签", res["metrics"]["single_use_tags"])
             self.assertNotIn("认知心理学", res["metrics"]["single_use_tags"])
+
+    def test_lint_reports_trust_distribution_and_expired_valid_until(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            p = Path(tmp)
+            (p / "文献｜价格表.md").write_text(
+                "---\nstatus: draft\nauthor: ai\nsources: [\"https://example.com\"]\ntrust: L1\nvalid_until: 2026-10-01\n---\n"
+                "# 文献｜价格表\n\n官方定价记录。\n",
+                encoding="utf-8",
+            )
+            (p / "文献｜转述帖.md").write_text(
+                "---\nstatus: draft\nauthor: ai\nsources: [\"raw/post.md\"]\ntrust: L3\nvalid_until: 2026-12-31\n---\n"
+                "# 文献｜转述帖\n\n二手摘要。\n",
+                encoding="utf-8",
+            )
+            res = LINT(tmp, stale_days=30, today=dt.date(2026, 11, 15))
+            self.assertEqual(res["metrics"]["trust_distribution"], {"L1": 1, "L3": 1})
+            self.assertEqual(len(res["findings"]["expired_valid_until"]), 1)
+            self.assertEqual(res["findings"]["expired_valid_until"][0]["card"], "文献｜价格表.md")
 
 
 if __name__ == "__main__":

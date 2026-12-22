@@ -1,5 +1,22 @@
 # CHANGELOG
 
+## 3.2.0 — 2026-12-22
+
+依据：AI 个人知识库工程实践与防污染架构体系（六模块：整体架构、采集去噪与防污染、原子卡拆解、双轨沉淀与错题本、索引与按需检索、输出飞轮与体检指标），在 3.1.0 操作层之上增量补齐 AI 协作防污染与工程底座；保持完全向后兼容，不强制人类极简卡填写新字段。
+
+### 新增
+- `references/10-ai-collaboration.md`：新增 §10「防污染、信源信任分级与双日期」（防间接提示注入 `external_untrusted: true`、`L1–L4` 信源分级、`published_at ≠ captured_at` 双日期、`valid_until` 到期复核、原文/事实/判断三不混存、`【实证】/【推断】/【传闻】` 区分）、§11「双轨沉淀、错题本闭环与 4 级冲突裁决」（`log.md` 过程轨 × `decisions.md` 结论轨、`errors.md` 同类满 2 次升硬规则、`P1–P4` 裁决表、记忆四层分工）、§12「按需检索（INDEX + 精确搜）、3 条挂载规则与多 Agent 署名」；§9 新增原子化自检 3 问与 4 项有用性飞轮指标；§4 补充 Obsidian 等双链库优先使用库内原件内链的提示。
+- `scripts/check_card.py`：新增可选元数据轻检（`trust` 取值校验与 L3/L4 提示、`external_untrusted: true` 双日期建议提示、`valid_until` 到期/格式检查）；原有门控与规则不变。
+- `scripts/lint_vault.py`：新增 `trust_distribution` 指标（仅在卡片标注 `trust` 时统计）与 `expired_valid_until` 只读线索（仅检出已填 `valid_until` 且早于当天的卡）。
+- `tests/test_check_card.py`：新增 2 条回归测试（共 22 条），覆盖 `trust`/双日期/`valid_until` 单卡提示与库级 `trust_distribution`/`expired_valid_until`。
+
+### 修改
+- `SKILL.md`：升级至 `3.2.0`，在「AI 参与时的规则」与「完成前自检」中纳入防污染与工程底座速查，并更新 References 表。
+- `assets/card-templates.md`：§0.5 与 §2 补充可选字段 `published_at`、`captured_at`、`trust`、`external_untrusted`、`valid_until` 及 Obsidian 内链优先说明。
+- `assets/vault-rules-template.md`：补充可选 `INDEX.md` / `decisions.md` / `errors.md` 目录位、4 级冲突优先级、防污染与检索流水线、周检 4 项飞轮指标及多 Agent 署名示例。
+- `assets/review-log-template.md`：补充 `lint` 模板的有用性飞轮指标行及 `error` 日志类型。
+- `README.md`、`README.cn.md`：同步 v3.2.0 防污染与工程底座特性说明。
+
 ## 3.1.0 — 2026-12-09
 
 依据：对《卡片盒笔记法：从入门到精通》全课程（序讲/结语 + 第一部 48 篇 + 第二部 24 讲 + 进阶 10 篇）的逐讲对照审核，落实两层体系的分工边界。

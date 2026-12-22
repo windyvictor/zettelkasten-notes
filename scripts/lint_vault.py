@@ -11,7 +11,8 @@
     unreviewed_ai      author 为 ai/external 却不是 draft（未经人审就升级）
     superseded_issues  status: superseded 但缺 superseded_by，或指向不存在的卡
     legacy_links       旧版链接（向上看/横向看/向下看，或六动词：支持/反驳/补充/延伸/应用/类比/矛盾）：按进阶 08 与第 03/16 讲视为待重判线索
-另给出指标：卡片总数、各 status 数量、KISME 角色分布、四维九链维度分布（选题仪表盘）、单次出现标签（每周维护参考）、平均每卡连接数、孤岛比例、无 YAML 头卡数。
+    expired_valid_until 已过 valid_until 的时效卡（v3.2.0，仅检查填了该字段的卡）
+另给出指标：卡片总数、各 status 数量、KISME 角色分布、信源信任分布（L1–L4，填了才计）、四维九链维度分布（选题仪表盘）、单次出现标签（每周维护参考）、平均每卡连接数、孤岛比例、无 YAML 头卡数。
 
 用法：
     python3 lint_vault.py <卡片目录> [选项]
@@ -244,9 +245,10 @@ def lint(root, stale_days=30, excludes=(), similarity=0.9, today=None):
                     dups.append({"titles": [ca["title"], cb["title"]],
                                  "cards": [ca["path"], cb["path"]], "similarity": round(r, 2)})
 
-    stale, missing_src, unreviewed_ai, superseded, legacy_links = [], [], [], [], []
+    stale, missing_src, unreviewed_ai, superseded, legacy_links, expired_vu = [], [], [], [], [], []
     status_count = {}
     role_count = {}
+    trust_count = {}
     dim_totals = {"逻辑": 0, "层级": 0, "结构": 0, "主题": 0}
     tag_card_count = {}
     no_fm = 0
@@ -263,6 +265,12 @@ def lint(root, stale_days=30, excludes=(), similarity=0.9, today=None):
             no_fm += 1
             status_count["(无 YAML 头)"] = status_count.get("(无 YAML 头)", 0) + 1
             continue
+        trust_val = fm.get("trust", "").strip().strip("\"'").upper()
+        if trust_val in ("L1", "L2", "L3", "L4"):
+            trust_count[trust_val] = trust_count.get(trust_val, 0) + 1
+        vu = parse_date(fm.get("valid_until"))
+        if vu and vu < today:
+            expired_vu.append({"card": c["path"], "valid_until": vu.isoformat(), "days": (today - vu).days})
         minimal_obs = (
             "status" not in fm and "author" not in fm and "sources" not in fm
             and ("tags" in fm or "date" in fm)
@@ -300,6 +308,7 @@ def lint(root, stale_days=30, excludes=(), similarity=0.9, today=None):
         "cards": n,
         "status": status_count,
         "role_distribution": role_count,
+        "trust_distribution": trust_count,
         "link_dimensions": {k: v for k, v in dim_totals.items() if v > 0},
         "single_use_tags": single_use_tags,
         "no_frontmatter": no_fm,
@@ -310,7 +319,7 @@ def lint(root, stale_days=30, excludes=(), similarity=0.9, today=None):
         "orphans": orphans, "broken_links": broken, "near_duplicates": dups,
         "stale_drafts": stale, "missing_sources": missing_src,
         "unreviewed_ai": unreviewed_ai, "superseded_issues": superseded,
-        "legacy_links": legacy_links,
+        "legacy_links": legacy_links, "expired_valid_until": expired_vu,
     }
     return {"root": os.path.abspath(root), "date": today.isoformat(),
             "metrics": metrics, "findings": findings,
@@ -327,12 +336,15 @@ LABELS = {
     "unreviewed_ai": "AI/外部卡未经人审就升级",
     "superseded_issues": "更替缺指向",
     "legacy_links": "旧版链接（待重判：上/横/下或六动词）",
+    "expired_valid_until": "时效过期（已过 valid_until）",
 }
 
 
 def fmt(item):
     if isinstance(item, str):
         return item
+    if "valid_until" in item:
+        return f"{item['card']}（valid_until: {item['valid_until']}，已过 {item['days']} 天）"
     if "target" in item:
         return f"{item['card']} → [[{item['target']}]]"
     if "titles" in item:
@@ -353,6 +365,8 @@ def report(res):
     print("状态分布：" + "，".join(f"{k} {v}" for k, v in sorted(m["status"].items())))
     if m.get("role_distribution"):
         print("角色分布：" + "，".join(f"{k} {v}" for k, v in sorted(m["role_distribution"].items())))
+    if m.get("trust_distribution"):
+        print("信源等级分布：" + "，".join(f"{k} {v}" for k, v in sorted(m["trust_distribution"].items())))
     if m.get("link_dimensions"):
         print("链接维度（仪表盘）：" + "，".join(f"{k} {v}" for k, v in m["link_dimensions"].items()))
     if m.get("single_use_tags"):

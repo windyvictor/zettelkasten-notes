@@ -31,10 +31,15 @@ author: human             # human | ai | mixed | external
 sources: [文献卡链接、原件路径或 URL]
 updated: 2026-11-01
 superseded_by:            # 可选：被哪张卡更替（status 为 superseded 时必填）
+published_at:             # 可选：内容实际发生/发布日 YYYY-MM-DD（防时间穿越，不知填 unknown）
+captured_at:              # 可选：抓取/入库日 YYYY-MM-DD
+trust:                    # 可选：L1（一手）| L2（可靠交叉）| L3（二手）| L4（不可信/待隔离）
+external_untrusted: true  # 可选：外部网页/社媒剪藏默认 true（防间接提示注入）
+valid_until:              # 可选：含时效数据/价格/政策/版本时填 YYYY-MM-DD，到期复核
 ---
 ```
 
-- 必填（AI 参与或治理型库）：`status`、`author`、`sources`（原创想法写 `["原创 YYYY-MM-DD"]`）。其余可选。
+- 必填（AI 参与或治理型库）：`status`、`author`、`sources`（原创想法写 `["原创 YYYY-MM-DD"]`）。其余可选（防污染字段 `published_at`/`captured_at`/`trust`/`external_untrusted`/`valid_until` 建议在新文献卡或治理型库按需使用，不强求人类手写卡填满）。
 - 人类手写最轻属性集（进阶 06–07）：可只填 `tags`（支持 `/` 层级标签）+ `date`，参考资料写在卡片末尾区块；按需增补状态、来源类型、所属项目、修订日、优先级（增补前问“未来真会按这个字段去筛吗”）。
 - 状态是给人看的成熟度信号，不是任务清单。`author: ai` 或 `external` 的卡只能是 draft，且 YAML `sources` 必填，人审后才升级（见 `references/10-ai-collaboration.md`）。
 - 闪念笔记可不加 YAML 头；文献卡、永久卡、修正卡、外部导入候选卡建议都加。
@@ -55,12 +60,17 @@ superseded_by:            # 可选：被哪张卡更替（status 为 superseded 
 ---
 status: draft
 author: human
-sources: [<原件路径或 URL>]
+sources: [<原件路径或 URL；Obsidian 等双链库优先写 "[[raw/<相对路径>]]">]
+published_at:             # 可选：内容发生/发布日（≠ 抓取日）
+captured_at:              # 可选：抓取/入库日
+trust:                    # 可选：L1 | L2 | L3 | L4
+external_untrusted: true  # 可选：外部剪藏默认 true
+valid_until:              # 可选：时效数据到期日 YYYY-MM-DD
 citekey:                  # 可选，如 smith2024
 doi:                      # 可选
 ---
 # 文献｜<一句话主题>
-- **来源**：<书名/文章/论文/数据集/访谈>，作者，页码/章节/时间戳
+- **来源**：<书名/文章/论文/数据集/访谈>，作者，页码/章节/时间戳（Obsidian 等双链库推荐补 `[[raw/<相对路径>|来源帖]]`；网页 URL 可选保留）
 
 - **复述**：<合上原文，用自己的完整句子重述一个核心想法；禁止照抄>
 

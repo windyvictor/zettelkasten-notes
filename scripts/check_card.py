@@ -26,12 +26,14 @@
 """
 
 import argparse
+import datetime as dt
 import json
 import re
 import sys
 
 STATUSES = {"draft", "reviewed", "evergreen", "superseded"}
 AUTHORS = {"human", "ai", "mixed", "external"}
+TRUST_LEVELS = {"L1", "L2", "L3", "L4"}
 
 # 每条规则：(级别, 名称, 正则, 提示, 正则标志)
 RULES = {
@@ -212,6 +214,33 @@ def check_text(text, name="<stdin>", lang="auto"):
                     "AI 或外部导入的卡只能是 draft；人改写确认后改 author: mixed 再升级")
             if status == "superseded" and empty_value(fm.get("superseded_by")):
                 add(1, "WARN", "被更替却未指向新卡", "", "填 superseded_by：指向推翻它的修正卡")
+
+        # 可选：防污染与时效元数据（v3.2.0）
+        trust_raw = fm.get("trust", "").strip().strip("\"'")
+        if trust_raw:
+            trust_code = trust_raw.upper()
+            if trust_code not in TRUST_LEVELS:
+                add(1, "WARN", "trust 取值不规范", trust_raw, "只用 L1（一手）/ L2（可靠）/ L3（二手）/ L4（不可信）")
+            elif trust_code == "L4":
+                add(1, "INFO", "低信任信源（L4）", trust_code, "匿名爆料或无证据截图禁止作为事实引用，不建永久卡")
+            elif trust_code == "L3" and fm.get("type", "").strip().lower() not in ("literature", "lit"):
+                add(1, "INFO", "二手信源（L3）", trust_code, "关键数字须回溯 L1/L2 一手来源核验，避免以二手转述充当硬事实")
+        ext_untrusted = fm.get("external_untrusted", "").strip().lower()
+        if ext_untrusted in ("true", "yes", "1"):
+            if empty_value(fm.get("published_at")) and empty_value(fm.get("captured_at")):
+                add(1, "INFO", "外部剪藏建议标双日期", "external_untrusted: true",
+                    "建议区分 published_at（发布日，不知填 unknown）与 captured_at（抓取日），防把旧文写成最新")
+        valid_until = fm.get("valid_until", "").strip().strip("\"'")
+        if valid_until:
+            m_vu = re.search(r"(\d{4})-(\d{1,2})-(\d{1,2})", valid_until)
+            if m_vu:
+                try:
+                    vu_date = dt.date(int(m_vu.group(1)), int(m_vu.group(2)), int(m_vu.group(3)))
+                    if vu_date < dt.date.today():
+                        add(1, "INFO", "卡片已过 valid_until", valid_until,
+                            "时效数据已到期：核验更新日期，或标注 stale 仅作历史对照")
+                except ValueError:
+                    add(1, "WARN", "valid_until 日期无效", valid_until, "使用 YYYY-MM-DD 格式")
 
     # 标题
     title_found = False
