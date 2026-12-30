@@ -4,13 +4,13 @@
 
 检查项：
     orphans            孤岛卡：既无出链也无入链
-    broken_links       断链：[[目标]] 找不到对应卡片（按文件名、标题、id 匹配）
+    broken_links       断链：[[目标]] 找不到对应卡片（按文件名、标题、id、路径匹配；带路径的目标还会到上级目录找原件，如 [[raw/…]]）
     near_duplicates    近似重名：标题规范化后相同或高度相似
     stale_drafts       超期草稿：status: draft 且超过 --stale-days 天未更新
     missing_sources    有 YAML 头但 sources 为空（人类极简属性头且正文有参考资料块除外）
     unreviewed_ai      author 为 ai/external 却不是 draft（未经人审就升级）
     superseded_issues  status: superseded 但缺 superseded_by，或指向不存在的卡
-    legacy_links       旧版链接（向上看/横向看/向下看，或六动词：支持/反驳/补充/延伸/应用/类比/矛盾）：按进阶 08 与第 03/16 讲视为待重判线索
+    legacy_links       旧版链接（向上看/横向看/向下看，或六动词：支持/反驳/补充/延伸/应用/类比/矛盾）：视为待重判线索
     expired_valid_until 已过 valid_until 的时效卡（v3.2.0，仅检查填了该字段的卡）
 另给出指标：卡片总数、各 status 数量、KISME 角色分布、信源信任分布（L1–L4，填了才计）、四维九链维度分布（选题仪表盘）、单次出现标签（每周维护参考）、平均每卡连接数、孤岛比例、无 YAML 头卡数。
 
@@ -21,6 +21,7 @@
     --json              输出 JSON
     --stale-days N      草稿超期天数（默认 30）
     --exclude GLOB      排除匹配的相对路径，可重复（如 --exclude 'raw/*' --exclude 'templates/*'）
+    --review N          另列最值得先审的 N 张草稿（按被其他卡引用的次数排序；不含文献卡）
     --similarity R      近似重名阈值 0–1（默认 0.9；卡片数 >3000 时只做精确规范化比对）
     --fail-on-issues    发现任何问题时退出码为 1（默认总是 0，体检只出报告）
     -h, --help          显示本说明
@@ -45,7 +46,7 @@ MDLINK = re.compile(r"\]\(([^)\s]+\.md)\)")
 PREFIX = re.compile(r"^(文献|闪念|结构|索引|项目|概念卡|观点卡|方法卡|行动卡|案例卡|金句卡|人物卡|结构卡|索引卡)\s*[｜|:：]\s*")
 ROLE_PREFIX = re.compile(r"^(概念卡|观点卡|案例卡|方法卡|金句卡|人物卡|行动卡|结构卡|索引卡)\s*[｜|:：]")
 LEGACY_LINK_RE = re.compile(r"向上看|横向看|向下看")
-# 六动词旧关系词（第 03/14 讲淘汰）；仅在含链接且本行无九链词/「修正」时计入，避免误伤正文
+# 旧版关系词；仅在含链接且本行无九链词/「修正」时计入，避免误伤正文
 LEGACY_VERB_RE = re.compile(r"支持|反驳|补充|延伸|应用|类比|矛盾")
 DIM_PATTERNS = [
     ("逻辑", re.compile(r"(?:^|[\s\-*•【\[：:])(证据|反例|前提|因果)(?:[\s\*：:+\-—])")),
@@ -195,7 +196,21 @@ def load(root, excludes):
     return cards
 
 
-def lint(root, stale_days=30, excludes=(), similarity=0.9, today=None):
+def file_near(root, target):
+    """带路径的双链可能指向卡片目录之外的原件：从体检目录起向上找三级。"""
+    base = os.path.abspath(root)
+    for _ in range(4):
+        path = os.path.join(base, target)
+        if os.path.isfile(path) or os.path.isfile(path + ".md"):
+            return True
+        parent = os.path.dirname(base)
+        if parent == base:
+            break
+        base = parent
+    return False
+
+
+def lint(root, stale_days=30, excludes=(), similarity=0.9, today=None, review=0):
     today = today or dt.date.today()
     cards = load(root, excludes)
     index = {}
@@ -207,16 +222,23 @@ def lint(root, stale_days=30, excludes=(), similarity=0.9, today=None):
             if k:
                 index.setdefault(k, set()).add(i)
 
+    paths = {}
+    for i, c in enumerate(cards):
+        parts = os.path.splitext(c["path"])[0].split(os.sep)
+        for k in range(len(parts) - 1):  # 「目录/文件名」的各种后缀，与 Obsidian 的路径链接一致
+            paths.setdefault("/".join(parts[k:]), set()).add(i)
+
     def resolve(target):
-        return index.get(norm(target), set())
+        return index.get(norm(target), set()) or paths.get(target, set())
 
     inbound = [set() for _ in cards]
     outbound = [set() for _ in cards]
     broken = []
     for i, c in enumerate(cards):
         for t in c["links"]:
+            t = t.replace('\\"', '"')
             hits = resolve(t) - {i}
-            if not resolve(t):
+            if not resolve(t) and not ("/" in t and file_near(root, t)):
                 broken.append({"card": c["path"], "target": t})
             for j in hits:
                 outbound[i].add(j)
@@ -301,6 +323,14 @@ def lint(root, stale_days=30, excludes=(), similarity=0.9, today=None):
                 if not any(resolve(t) for t in targets):
                     superseded.append({"card": c["path"], "problem": f"superseded_by 指向不存在的卡：{sb}"})
 
+    queue = []
+    for i, c in enumerate(cards):
+        fm = c["fm"] or {}
+        if fm.get("status", "").lower() == "draft" and fm.get("type", "").lower() not in ("literature", "lit") \
+                and not re.search(r"(?:^|\s)文献\s*[｜|:：]", c["title"]):
+            queue.append({"card": c["path"], "cited": len(inbound[i])})
+    queue.sort(key=lambda x: (-x["cited"], x["card"]))
+
     n = len(cards)
     edges = sum(len(o) for o in outbound)
     single_use_tags = sorted(t for t, cnt in tag_card_count.items() if cnt == 1)
@@ -323,6 +353,7 @@ def lint(root, stale_days=30, excludes=(), similarity=0.9, today=None):
     }
     return {"root": os.path.abspath(root), "date": today.isoformat(),
             "metrics": metrics, "findings": findings,
+            "review_queue": queue[:max(review, 0)],
             "issue_count": sum(len(v) for v in findings.values()),
             "note": "只读体检：本脚本不修改任何文件；处理方式由人决定"}
 
@@ -373,6 +404,10 @@ def report(res):
         shown = "、".join(m["single_use_tags"][:12])
         extra = f" 等 {len(m['single_use_tags'])} 个" if len(m["single_use_tags"]) > 12 else ""
         print(f"单次标签（每周维护参考）：{shown}{extra}")
+    if res.get("review_queue"):
+        print(f"\n[建议先审] {len(res['review_queue'])}")
+        for it in res["review_queue"]:
+            print(f"  - {it['card']}（被 {it['cited']} 张卡引用）")
     for key, label in LABELS.items():
         items = res["findings"][key]
         print(f"\n[{label}] {len(items)}")
@@ -389,6 +424,7 @@ def main(argv=None):
     ap.add_argument("--json", action="store_true")
     ap.add_argument("--stale-days", type=int, default=30)
     ap.add_argument("--exclude", action="append", default=[])
+    ap.add_argument("--review", type=int, default=0)
     ap.add_argument("--similarity", type=float, default=0.9)
     ap.add_argument("--fail-on-issues", action="store_true")
     ap.add_argument("--today", help=argparse.SUPPRESS)
@@ -404,7 +440,7 @@ def main(argv=None):
         print(__doc__ if not a.root else f"目录不存在：{a.root}", file=sys.stderr)
         return 2
     today = dt.date.fromisoformat(a.today) if a.today else None
-    res = lint(a.root, a.stale_days, a.exclude, a.similarity, today)
+    res = lint(a.root, a.stale_days, a.exclude, a.similarity, today, a.review)
     if a.json:
         print(json.dumps(res, ensure_ascii=False, indent=2))
     else:

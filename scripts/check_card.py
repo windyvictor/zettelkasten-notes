@@ -22,7 +22,7 @@
     2  参数错误或文件无法读取
 
 输出只报线索（行号 + 命中项 + 原文片段），不做终判；
-术语与冗词的区分、语气是否恰当、"三年后测试"须人工确认。
+术语与冗词的区分、语气是否恰当、能否单独读懂，须人工确认。
 """
 
 import argparse
@@ -80,7 +80,7 @@ TITLE_BAD = {
 MULTI_ROLE_RE = re.compile(r"(概念|观点|案例|方法|金句)\s*[+＋/／与和]\s*(概念|观点|案例|方法|金句)卡?")
 SOURCE_IN_TITLE_RE = re.compile(r"第\s*\d+\s*页|[（(][^）)]*《[^》]+》[^）)]*[）)]")
 TITLE_ADVICE = {
-    "zh": "标题按角色写：角色词前置、来源后置（观点卡直接写主张，其他角色如「概念卡：…」「案例卡：…」）",
+    "zh": "标题按角色写：观点卡直接写主张，概念卡写名称，案例卡写事实；来源放卡片末尾",
     "en": "Make the title a claim (or include its KISME role), e.g. 'Feedback frequency matters more than feedback quality'",
 }
 
@@ -94,12 +94,12 @@ LINK_RE = re.compile(
     r"|参见\s*\S+"
     r"|\bsee also\b\s*\S+", re.I)
 RELATION_RE = {
-    # 四维九链判断词（第 15 讲，现行）+ 更替协议「修正」（不在九链之内）
+    # 四维九链判断词+ 更替协议「修正」（不在九链之内）
     "zh": re.compile(r"证据|反例|前提|因果|上位|下位|同层|映射|同主题|修正"),
     "en": re.compile(r"\b(evidence|counter-?examples?|prerequisites?|caus(?:al|es?|ation)|superordinate|subordinate|parallel|analogy|same[- ]topic|qualifies|revises?|supersedes?)\b", re.I),
 }
 RELATION_ANY = re.compile(RELATION_RE["zh"].pattern + "|" + RELATION_RE["en"].pattern, re.I)
-# 旧版六动词关系词（第 03/14 讲已淘汰：支持与应用、延伸与类比边界重叠）及更早的「补充/矛盾」
+# 旧版六动词关系词及更早的「补充/矛盾」
 LEGACY_VERB_RE = {
     "zh": re.compile(r"支持|反驳|补充|延伸|应用|类比|矛盾"),
     "en": re.compile(r"\b(supports?|contradicts?|refutes?|extends?|complements?|analogous)\b", re.I),
@@ -110,7 +110,28 @@ LINK_NECESSITY_RE = re.compile(r"不先.{0,12}悬空|不连会|不先交代.{0,1
 LINK_SCENE_RE = re.compile(r"写|讲|培训|分享|沟通|回答|铺底|论据|例证|对照|引语|手册|收尾|调用|场景|下钻|归拢|检索|开篇|佐证")
 REF_HEAD_RE = re.compile(r"^(?:#{1,6}\s*|\*{2}\s*)?(?:参考资料|来源)(?:\s*\*{2})?\s*([:：]\s*(.+))?$")
 
+# 连接、来源和标签行不算正文；篇幅只按正文统计
+TAIL_HEAD_RE = re.compile(
+    r"^(?:#{1,6}\s*|\*{2}\s*)?(?:连接|相关卡片|参考资料|来源|links?|related(?: cards)?|sources?|references?)"
+    r"(?:\s*\*{2})?\s*(?:[:：].*)?$", re.I)
+TAG_LINE_RE = re.compile(r"^(?:#[^\s#]+\s*)+$")
+
 LIMITS = {"zh": (40, 500, "字"), "en": (15, 250, "words")}
+
+
+def main_text(body_lines):
+    """取正文：去掉标题和标签行，遇到「连接」「来源」等小标题即止。"""
+    kept = []
+    for line in body_lines:
+        s = line.strip()
+        if kept and any(k.strip() for k in kept) and TAIL_HEAD_RE.match(s):
+            break
+        if s.startswith("#") or TAG_LINE_RE.match(s) or s == "---":
+            continue
+        if re.match(r"^[-*]\s", s) and LINK_RE.search(s):
+            continue
+        kept.append(line)
+    return "\n".join(kept)
 
 
 def parse_frontmatter(lines):
@@ -137,7 +158,7 @@ def empty_value(v):
 
 
 def has_body_sources(body_lines):
-    """检查正文是否存在非空的「参考资料」或「来源」块（进阶 05–07 五块结构）。"""
+    """检查正文是否存在非空的「参考资料」或「来源」块。"""
     for idx, raw in enumerate(body_lines):
         s = raw.strip()
         m = REF_HEAD_RE.match(s)
@@ -190,10 +211,10 @@ def check_text(text, name="<stdin>", lang="auto"):
         )
         if minimal_obs:
             add(1, "INFO", "极简属性头（tags/date）", "",
-                "人类手写最轻集有效（进阶 06–07）；AI 参与或治理型库建议补充 status/author/sources")
+                "自己手写的卡这样就够；AI 参与起草时补 status/author/sources")
             if not body_has_src:
                 add(0, "INFO", "未见参考资料或来源", "",
-                    "纯原创可不标；非原创按进阶 05 五类来源写到够用，说不清标「来源待补」")
+                    "纯原创可不标；非原创写到以后查得到，说不清标「来源待补」")
         else:
             status = fm.get("status", "").strip().lower()
             author = fm.get("author", "").strip().lower()
@@ -254,7 +275,7 @@ def check_text(text, name="<stdin>", lang="auto"):
                     "KISME 要求一卡一角色；拆成两张卡，不写「概念+观点卡」")
             if SOURCE_IN_TITLE_RE.search(line):
                 add(i, "WARN", "标题混入来源信息", line.lstrip("#").strip(),
-                    "按第 11 讲角色词前置、来源后置，把作者、书名或页码移入参考资料块")
+                    "标题只写内容，把作者、书名或页码移到卡片末尾的来源")
             break
     if not title_found:
         add(start + 1, "WARN", "缺少标题", "", "卡片应有标题（Obsidian 中可用文件名作标题，否则加 # 标题行）")
@@ -271,9 +292,9 @@ def check_text(text, name="<stdin>", lang="auto"):
 
     # 篇幅与连接
     if lang == "zh":
-        n_len = len(re.sub(r"\s", "", body_text))
+        n_len = len(re.sub(r"\s", "", main_text(body_lines)))
     else:
-        n_len = len(re.findall(r"[A-Za-z0-9\u4e00-\u9fff][\w'’-]*", body_text))
+        n_len = len(re.findall(r"[A-Za-z0-9\u4e00-\u9fff][\w'’-]*", main_text(body_lines)))
     lo, hi, unit = LIMITS[lang]
     n_links = len(LINK_RE.findall("\n".join(body_lines)))
     if n_len < lo:
@@ -288,19 +309,19 @@ def check_text(text, name="<stdin>", lang="auto"):
             if lang == "zh" else "Label each link with one of the nine judgment words (evidence / counterexample / prerequisite / causal / superordinate / subordinate / parallel / analogy / same-topic), a relation note, and a concrete future-use scene")
     if n_links > 0 and LEGACY_LINK_RE.search(body_text):
         add(0, "INFO", "旧版分类链接（待重判）", "向上看/横向看/向下看",
-            "按第 16 讲，旧版分类链接默认视为未判定；遇到时按四维九链重判即重建，判不出则删除")
+            "旧版分类链接没有说明具体关系；处理这张卡时用九个判断词重写，判不出就建议删除，由用户确认")
     if n_links > 0:
         for i, line in enumerate(body_lines, start + 1):
             if not LINK_RE.search(line):
                 continue
             if LEGACY_VERB_ANY.search(line) and not RELATION_ANY.search(line):
                 add(i, "INFO", "旧版关系词（待重判）", line.strip()[:48],
-                    "支持/反驳/补充/延伸/应用/类比是第 03 讲淘汰的六动词版；遇到时按四维九链九问重判即重建，判不出则删除（更替协议用「修正」）"
+                    "支持、反驳、补充、延伸等是旧版关系词；处理这张卡时换成九个判断词之一，取代旧卡用「修正」"
                     if lang == "zh" else
                     "Supports/extends/complements are the retired six-verb set; re-judge with the nine link words and rewrite, or remove the link")
             if LINK_NECESSITY_RE.search(line) and not LINK_SCENE_RE.search(line):
                 add(i, "INFO", "链接理由偏向必要性", line.strip()[:48],
-                    "按第 14 讲口径，第四段建议写明未来具体使用场景（写作/培训/沟通/分享等）和用途，而不只写「不连会悬空」")
+                    "写明以后在哪里用、当什么用，不只写「不连会悬空」")
     if "来源待补" in text:
         add(0, "INFO", "来源待补", "来源待补",
             "后续回顾时按五类来源补齐，不硬编")
@@ -322,7 +343,7 @@ def report(res):
     if not res["errors"] and not res["warnings"]:
         for x in res["issues"]:
             print(f"[INFO] {x['rule']} → {x['advice']}")
-        print("✅ 未发现机械问题。仍须人工做「三年后测试」：遮住来源重读，看是否读得懂。")
+        print("✅ 未发现机械问题。仍须人工确认：遮住来源重读，看是否读得懂。")
         return
     for x in res["issues"]:
         loc = f"L{x['line']}" if x["line"] else "全文"

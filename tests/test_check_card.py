@@ -227,6 +227,30 @@ class VaultLintTests(unittest.TestCase):
             self.assertEqual(len(res["findings"]["expired_valid_until"]), 1)
             self.assertEqual(res["findings"]["expired_valid_until"][0]["card"], "文献｜价格表.md")
 
+    def test_length_counts_only_the_main_text(self):
+        links = "".join(f"\n- **同主题**：[[卡片{i}]]——" + "两张卡讨论同一件事，讲课时放在一起。" * 5 for i in range(6))
+        result = CHECK(CARD + "\n连接：\n" + links + "\n\n来源：[[文献｜课堂记录]]\n\n#教学")
+        self.assertFalse(any(i["rule"] == "篇幅过长" for i in result["issues"]))
+        self.assertEqual(result["length"], CHECK(CARD)["length"])
+        self.assertEqual(result["links"], 7)
+
+    def test_lint_resolves_source_files_outside_the_card_folder(self):
+        with tempfile.TemporaryDirectory() as td:
+            vault = Path(td)
+            (vault / "raw" / "课程").mkdir(parents=True)
+            (vault / "raw" / "课程" / "第一讲.md").write_text("原件", encoding="utf-8")
+            lit = vault / "wiki" / "cards" / "lit" / "1 文献｜构建"
+            lit.mkdir(parents=True)
+            head = "---\ntype: {}\nstatus: draft\nauthor: ai\nupdated: 2026-12-01\nsources: [\"[[{}]]\"]\n---\n"
+            (lit / "验收分离.md").write_text(head.format("literature", "raw/课程/第一讲") + "# 文献｜构建/验收分离\n", encoding="utf-8")
+            zk = vault / "wiki" / "cards" / "zk"
+            zk.mkdir()
+            (zk / "甲.md").write_text(head.format("permanent", "1 文献｜构建/验收分离") + "# 甲\n\n- **前提**：[[乙]]——说明\n", encoding="utf-8")
+            (zk / "乙.md").write_text(head.format("permanent", "raw/课程/不存在") + "# 乙\n", encoding="utf-8")
+            res = LINT(str(vault / "wiki" / "cards"), today=dt.date(2026, 12, 2), review=1)
+        self.assertEqual([b["target"] for b in res["findings"]["broken_links"]], ["raw/课程/不存在"])
+        self.assertEqual(res["review_queue"], [{"card": "zk/乙.md", "cited": 1}])
+
 
 if __name__ == "__main__":
     unittest.main()
